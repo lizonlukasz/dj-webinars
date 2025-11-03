@@ -1,0 +1,167 @@
+# Docker Compose configuration for full-stack application
+# Services: Node.js backend, PostgreSQL, Redis, pgAdmin, Nginx with React frontend
+
+# Define secrets for sensitive data
+secrets:
+  postgres_password:
+    file: ./secrets/postgres_password.txt
+  pgadmin_password:
+    file: ./secrets/pgadmin_password.txt
+  redis_password:
+    file: ./secrets/redis_password.txt
+
+services:
+  # PostgreSQL Database Service
+  postgres:
+    image: postgres:17-alpine
+    container_name: postgres-db
+    environment:
+      POSTGRES_USER: admin
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+      POSTGRES_DB: productsdb
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    networks:
+      - backend
+      - management
+    secrets:
+      - postgres_password
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U admin -d productsdb"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Redis Cache Service
+  redis:
+    image: redis:8-alpine
+    container_name: redis-cache
+    command: sh -c 'redis-server --requirepass "$$(cat /run/secrets/redis_password)"'
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+    networks:
+      - backend
+    secrets:
+      - redis_password
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Node.js Backend API Service
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: node-backend
+    environment:
+      - NODE_ENV=production
+      - PORT=3000
+      - DB_USER=admin
+      - DB_PASSWORD_FILE=/run/secrets/postgres_password
+      - DB_HOST=postgres
+      - DB_PORT=5432
+      - DB_NAME=productsdb
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+      - REDIS_PASSWORD_FILE=/run/secrets/redis_password
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - backend
+    secrets:
+      - postgres_password
+      - redis_password
+    restart: unless-stopped
+    mem_limit: "512m"
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('http').get('http://localhost:3000/health', (r) => process.exit(r.statusCode === 200 ? 0 : 1))"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # React Frontend Service (built for production)
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: react-frontend
+    networks:
+      - frontend
+    restart: unless-stopped
+
+  # Nginx Reverse Proxy and Static File Server
+  nginx:
+    build:
+      context: ./nginx
+      dockerfile: Dockerfile
+    container_name: nginx-proxy
+    ports:
+      - "3030:80"
+      - "443:443"
+    depends_on:
+      - backend
+      - frontend
+    networks:
+      - frontend
+      - backend
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # PGAdmin Service for Database Management
+  pgadmin:
+    image: dpage/pgadmin4:9
+    container_name: pgadmin-web
+    environment:
+      PGADMIN_DEFAULT_EMAIL: ${PGADMIN_DEFAULT_EMAIL}
+      PGADMIN_DEFAULT_PASSWORD_FILE: /run/secrets/pgadmin_password
+      PGADMIN_LISTEN_PORT: 80
+    volumes:
+      - pgadmin-data:/var/lib/pgadmin
+      - ./pgadmin/servers.json:/pgadmin4/servers.json:ro
+    ports:
+      - "5050:80"
+    depends_on:
+      - postgres
+    networks:
+      - management
+    secrets:
+      - pgadmin_password
+    restart: unless-stopped
+
+# Network definitions
+networks:
+  backend:
+    driver: bridge
+    # Backend services communication (API, DB, Redis)
+  frontend:
+    driver: bridge
+    # Frontend and nginx communication
+  management:
+    driver: bridge
+    # Database management tools
+
+# Volume definitions for data persistence
+volumes:
+  postgres-data:
+    driver: local
+  redis-data:
+    driver: local
+  pgadmin-data:
+    driver: local
+

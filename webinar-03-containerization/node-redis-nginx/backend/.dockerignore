@@ -1,0 +1,16 @@
+node_modules
+npm-debug.log
+pnpm-debug.log
+.pnpm-store
+.git
+.gitignore
+*.md
+.env
+.env.*
+dist
+build
+coverage
+.vscode
+.idea
+*.swp
+
